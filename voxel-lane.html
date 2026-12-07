@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Voxel Lane</title>
+<style>
+:root{--bg:#cfe8ff;--panel:rgba(255,255,255,.9);--ink:#14202e;--acc:#c46a12;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0b1220;--panel:rgba(18,22,34,.9);--ink:#e8eef8;--acc:#ffb44d}}
+:root[data-theme="dark"]{--bg:#0b1220;--panel:rgba(18,22,34,.9);--ink:#e8eef8;--acc:#ffb44d}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+html,body{height:100%;margin:0;overflow:hidden;background:var(--bg);color:var(--ink);font:14px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif}
+canvas{display:block;position:fixed;inset:0;width:100%;height:100%}
+.p{background:var(--panel);border-radius:8px;padding:6px 10px;pointer-events:none}
+#top{position:fixed;top:0;left:0;padding:calc(8px + env(safe-area-inset-top,0px)) 8px 0;display:grid;gap:4px;max-width:92vw}
+#msg{color:var(--acc);font-weight:600}#msg:empty{display:none}
+#bar{position:fixed;bottom:0;left:0;right:0;padding:0 8px calc(8px + env(safe-area-inset-bottom,0px));display:flex;gap:4px;justify-content:center;flex-wrap:wrap;pointer-events:none}
+.s{position:relative;width:38px;height:38px;border-radius:6px;background:var(--panel);display:grid;place-items:center;outline:2px solid transparent}
+.s.on{outline-color:var(--acc)}
+.s i{width:32px;height:32px;background-image:var(--atlas);background-size:256px 128px;image-rendering:pixelated}
+.s b{position:absolute;right:2px;bottom:0;font-size:11px;text-shadow:0 0 3px var(--bg),0 0 3px var(--bg)}
+.s u{position:absolute;left:3px;top:0;font-size:10px;text-decoration:none;opacity:.8}
+#ov{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.55);cursor:pointer;z-index:5}
+#ov div{background:var(--panel);padding:22px 28px;border-radius:12px;text-align:center;max-width:min(440px,90vw)}
+#ov h1{margin:0 0 6px;font-size:26px}#ov p{margin:6px 0;opacity:.85}
+#ov button{margin-top:10px;font:inherit;font-weight:700;padding:10px 26px;border:0;border-radius:8px;background:var(--acc);color:#fff;cursor:pointer}
+</style>
+</head>
+<body>
+<div id="top"><div class="p" id="info"></div><div class="p" id="msg"></div></div>
+<div id="bar"></div>
+<div id="ov"><div><h1>Voxel Lane</h1>
+<p>A/D or ←/→ move · W/↑/Space jump<br>Left-click mine · Right-click place<br>1–9 or wheel choose block · C craft next pickaxe · P pause</p>
+<p>Dig down: surface → caves → ash underworld. Better ores need better pickaxes.</p>
+<button>Click to Play</button></div></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+(()=>{'use strict';
+const W=192,H=72,D=4,CS=16,NC=W/CS,REACH=5.5,PW=.7,PH=1.8,GRAV=40;
+const TIERS=['Copper','Iron','Gold','Cobalt','Mythril','Adamantite','Luminite'];
+const CHAIN=['Copper','Iron','Gold','Cobalt','Mythril','Adamantite'];
+
+/* ---------- Block registry (name,r,g,b,variance,hardness,pickaxe tier,pattern) ---------- */
+const DEF=[
+['Dirt',134,96,67,.25,.4,0,'n'],['Grass',86,150,60,.3,.5,0,'n'],['Stone',125,125,130,.25,1,0,'n'],['Mud',92,70,60,.2,.5,0,'n'],['Clay',176,120,95,.15,.6,0,'n'],
+['Sand',222,203,140,.15,.4,0,'n'],['Silt',130,120,108,.2,.5,0,'n'],['Slush',200,215,225,.15,.5,0,'n'],['Ice',160,205,235,.15,.8,0,'i'],['Ash',70,68,72,.3,.9,0,'n'],
+['Cobblestone',120,120,120,.3,1.2,0,'c'],['Planks',176,132,76,.2,.7,0,'p'],['Bricks',160,70,60,.2,1.5,0,'b'],['Glass',190,230,245,.1,.3,0,'g'],
+['Copper_Brick',196,110,60,.2,2,0,'b'],['Gold_Brick',240,200,60,.2,2,0,'b'],['Luminite_Brick',90,230,190,.2,2.5,0,'b'],
+['Coal',30,30,34,.4,1.5,0,'o'],['Copper',200,115,60,.4,1.6,0,'o'],['Iron',190,150,130,.4,2,1,'o'],['Silver',215,220,230,.4,2,1,'o'],['Gold',250,205,60,.4,2.4,2,'o'],
+['Demonite',120,60,170,.4,3,2,'o'],['Crimtane',200,40,60,.4,3,2,'o'],['Hellstone',255,100,30,.4,3.5,3,'o'],['Cobalt',40,110,220,.4,3.5,3,'o'],['Mythril',90,220,150,.4,4,4,'o'],
+['Adamantite',235,70,110,.4,4.5,5,'o'],['Chlorophyte',120,230,40,.4,4,4,'o'],['Luminite',100,255,235,.4,5,6,'o']];
+const BLOCKS={},BYID=[null];
+DEF.forEach((d,i)=>{const b={id:i+1,n:d[0],c:[d[1],d[2],d[3]],v:d[4],h:d[5],t:d[6],p:d[7],see:d[0]==='Glass'};BLOCKS[b.n]=b;BYID.push(b)});
+const ID=n=>BLOCKS[n].id;
+const rng=a=>()=>{a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296};
+
+/* ---------- Procedural texture atlas (8x4 tiles of 16px) ---------- */
+function makeAtlas(){
+ const cv=document.createElement('canvas');cv.width=128;cv.height=64;
+ const cx=cv.getContext('2d'),im=cx.createImageData(128,64),d=im.data;
+ BYID.forEach(b=>{if(!b)return;
+  const t=b.id-1,ox=t%8*16,oy=(t>>3)*16,r=rng(b.id*9973);
+  const put=(x,y,c,k,a)=>{if(x<0||y<0||x>15||y>15)return;const i=((oy+y)*128+ox+x)*4;d[i]=c[0]*k;d[i+1]=c[1]*k;d[i+2]=c[2]*k;d[i+3]=a};
+  const base=b.p==='o'?[125,125,130]:b.c,v=b.p==='o'?.25:b.v;
+  for(let y=0;y<16;y++)for(let x=0;x<16;x++){
+   let c=base,k=1+(r()-.5)*v,a=255;
+   if(b.p==='p'){k*=(y%4===3?.7:1)*(1+Math.sin(x*.9+(y>>2)*3)*.05)}
+   else if(b.p==='b'){if(y%4===3||(x+(y>>2&1)*4)%8===7){c=[190,180,170];k=.8}}
+   else if(b.p==='c'){if(y%5===4||(x+((y/5|0)%2)*3)%6===5){c=[60,60,64];k=1}}
+   else if(b.p==='g'){a=(x%15===0||y%15===0)?255:((x-y===0||x-y===1)&&x>2&&x<9)?210:0}
+   else if(b.p==='i'){k*=(x*3+y*5)%7<2?1.18:1}
+   put(x,y,c,k,a)}
+  if(b.p==='o')for(let n=0;n<8;n++){const x=r()*14+1|0,y=r()*14+1|0;for(const[dx,dy]of[[0,0],[1,0],[0,1],[1,1]])put(x+dx,y+dy,b.c,.8+r()*.4,255)}
+ });
+ cx.putImageData(im,0,0);return cv}
+
+/* ---------- World generation (layer 0 = playable lane, 1..3 = decorative depth) ---------- */
+const world=[],hmap=[];
+for(let k=0;k<D;k++){world.push(new Uint8Array(W*H));hmap.push(new Int16Array(W))}
+const hash=(x,y,s)=>{let h=(x*374761393+y*668265263+s*982451653)|0;h=Math.imul(h^h>>>13,1274126177);return((h^h>>>16)>>>0)/4294967296};
+const vn=(x,y,s)=>{const xi=Math.floor(x),yi=Math.floor(y),fx=x-xi,fy=y-yi,u=fx*fx*(3-2*fx),v=fy*fy*(3-2*fy),a=hash(xi,yi,s),b=hash(xi+1,yi,s),c=hash(xi,yi+1,s),e=hash(xi+1,yi+1,s);return a+(b-a)*u+(c-a)*v+(a-b-c+e)*u*v};
+const ORES=[['Coal',14,66,.035],['Copper',14,60,.03],['Iron',8,46,.025],['Silver',6,36,.018],['Gold',5,30,.016],['Demonite',4,28,.014,0],['Crimtane',4,28,.014,1],['Cobalt',4,22,.014],['Mythril',3,17,.012],['Adamantite',2,13,.01],['Chlorophyte',10,42,.05,2],['Luminite',1,9,.008],['Hellstone',1,12,.05]];
+const biome=x=>x<40?3:x<100?0:x<140?1:2; // 3 tundra, 0 forest, 1 desert, 2 jungle
+function ore(x,y,k,fb){const bio=biome(x);
+ for(let i=0;i<ORES.length;i++){const o=ORES[i];if(y<o[1]||y>o[2])continue;const z=o[4];
+  if(z===0&&x>=W/2||z===1&&x<W/2||z===2&&bio!==2)continue;
+  if(hash(x,y,50+i+k*31)<o[3])return ID(o[0])}
+ return fb}
+function gen(x,y,k){
+ const s=hmap[k][x],bio=biome(x);
+ if(y>s)return 0;if(y===0)return ID('Ash');
+ if(y<14)return vn(x*.11+k*9,y*.16,5)>.63?0:ore(x,y,k,ID('Ash'));       // deep underworld
+ const d=s-y;
+ if(d===0)return ID(['Grass','Sand','Mud','Slush'][bio]);
+ if(d<=4){if(bio!==1&&vn(x*.2,y*.2,7+k)>.72)return ID('Clay');
+  return ID(bio===1?'Sand':bio===2?'Mud':bio===3?(hash(x,y,3)<.4?'Ice':'Silt'):'Dirt')}
+ if(vn(x*.08+k*5,y*.09,3)>(k?.64:.6))return 0;                         // caves
+ if(y<18&&hash(x,y,4)<(18-y)*.2)return ID('Ash');
+ return ore(x,y,k,ID('Stone'))}
+for(let k=0;k<D;k++){
+ for(let x=0;x<W;x++)hmap[k][x]=Math.max(26,Math.min(H-10,Math.floor(40+(vn(x*.045+k*13,k*7,1)-.5)*16+(vn(x*.13+k,k,2)-.5)*5+k*2)));
+ for(let y=0;y<H;y++)for(let x=0;x<W;x++)world[k][y*W+x]=gen(x,y,k)}
+const get=(x,y)=>(x<0||x>=W||y<0)?1:y>=H?0:world[0][y*W+x];
+
+/* ---------- Renderer, chunked meshing with hidden-face culling ---------- */
+const scene=new THREE.Scene(),bgc=new THREE.Color(0x7ec8ff);scene.background=bgc;
+const SKY=new THREE.Color(0x7ec8ff),CAVE=new THREE.Color(0x05060c);
+const cam=new THREE.PerspectiveCamera(45,innerWidth/innerHeight,.1,200);cam.position.z=22;
+const renderer=new THREE.WebGLRenderer({antialias:false});
+renderer.setPixelRatio(Math.min(devicePixelRatio||1,2));renderer.setSize(innerWidth,innerHeight);
+const cv=renderer.domElement;document.body.prepend(cv);
+const atlas=makeAtlas(),tex=new THREE.CanvasTexture(atlas);
+tex.magFilter=tex.minFilter=THREE.NearestFilter;tex.generateMipmaps=false;
+document.documentElement.style.setProperty('--atlas','url('+atlas.toDataURL()+')');
+const mat=new THREE.MeshBasicMaterial({map:tex,vertexColors:true,alphaTest:.5});
+const FACES=[[0,0,1,.92,[0,0,1,1,0,1,1,1,1,0,1,1]],[0,1,0,1,[0,1,1,1,1,1,1,1,0,0,1,0]],[0,-1,0,.6,[0,0,0,1,0,0,1,0,1,0,0,1]],
+ [-1,0,0,.8,[0,0,0,0,0,1,0,1,1,0,1,0]],[1,0,0,.8,[1,0,1,1,0,0,1,1,0,1,1,1]]];
+const meshes=[];
+function rebuild(c){
+ const P=[],U=[],C=[],I=[],x0=c*CS;let n=0;
+ for(let k=0;k<D;k++){const L=world[k],F=k?world[k-1]:null,sh=1-k*.18;
+  for(let x=x0;x<x0+CS;x++){const base=hmap[k][x];
+   for(let y=0;y<H;y++){const id=L[y*W+x];if(!id)continue;
+    const dark=Math.max(.3,1-Math.max(0,base-y-4)*.035)*sh,t=id-1,
+     u0=(t%8)/8+.001,u1=(t%8+1)/8-.001,v1=1-(t>>3)/4-.001,v0=1-((t>>3)+1)/4+.001;
+    for(let f=0;f<5;f++){const q=FACES[f];let hide;
+     if(f===0){const o=F?F[y*W+x]:0;hide=o&&!BYID[o].see}
+     else{const nx=x+q[0],ny=y+q[1],o=(nx<0||nx>=W||ny<0)?1:ny>=H?0:L[ny*W+nx];hide=o&&(o===id||!BYID[o].see)}
+     if(hide)continue;
+     const s=q[3]*dark,a=q[4];
+     for(let j=0;j<4;j++){P.push(x+a[j*3],y+a[j*3+1],a[j*3+2]-k);C.push(s,s,s)}
+     U.push(u0,v0,u1,v0,u1,v1,u0,v1);I.push(n,n+1,n+2,n,n+2,n+3);n+=4}}}}
+ const g=new THREE.BufferGeometry();
+ g.setAttribute('position',new THREE.Float32BufferAttribute(P,3));
+ g.setAttribute('uv',new THREE.Float32BufferAttribute(U,2));
+ g.setAttribute('color',new THREE.Float32BufferAttribute(C,3));
+ g.setIndex(I);g.computeBoundingSphere();
+ let m=meshes[c];
+ if(m){m.geometry.dispose();m.geometry=g}else{m=new THREE.Mesh(g,mat);scene.add(m);meshes[c]=m}}
+function setBlock(x,y,id){world[0][y*W+x]=id;const c=x>>4;rebuild(c);
+ if(x%CS===0&&x>0)rebuild(c-1);if(x%CS===CS-1&&x<W-1)rebuild(c+1)}
+for(let c=0;c<NC;c++)rebuild(c);
+
+/* ---------- Player, cursor, UI ---------- */
+const pl=new THREE.Group();
+const box=(w,h,d,c,x,y,z)=>{const m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),new THREE.MeshBasicMaterial({color:c}));m.position.set(x,y,z);pl.add(m);return m};
+box(.5,.6,.3,0x2b3a67,0,.3,0);box(.6,.75,.4,0x3a6fd8,0,.975,0);box(.45,.45,.45,0xf1c7a0,0,1.575,0);
+const eye=box(.1,.1,.05,0x111111,.1,1.6,.23);scene.add(pl);
+const hi=new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(1.02,1.02,1.02)),new THREE.LineBasicMaterial({color:0xffffff,depthTest:false}));hi.renderOrder=9;scene.add(hi);
+const crack=new THREE.Mesh(new THREE.BoxGeometry(1.01,1.01,1.01),new THREE.MeshBasicMaterial({color:0,transparent:true,opacity:0,depthWrite:false}));crack.renderOrder=8;scene.add(crack);
+const $=id=>document.getElementById(id),bar=$('bar'),info=$('info'),M=$('msg'),ov=$('ov');
+const P={x:70.5,y:hmap[0][70]+1,vx:0,vy:0,on:false};
+const inv={},keys={},ms={l:false,r:false};
+let tier=0,sel=ID('Dirt'),hot=[],playing=false,face=1,prog=0,mX=-1,mY=-1,mineX=-1,mineY=-1,cd=0,msgT=0,last=performance.now();
+[['Dirt',30],['Planks',20],['Glass',10],['Cobblestone',20]].forEach(([n,c])=>inv[ID(n)]=c);
+function hud(){
+ hot=Object.keys(inv).map(Number).filter(i=>inv[i]>0).sort((a,b)=>a-b);if(!inv[sel])sel=hot[0]||0;
+ bar.innerHTML=hot.map((id,i)=>'<div class="s'+(id===sel?' on':'')+'" title="'+BYID[id].n+'"><i style="background-position:-'+((id-1)%8*32)+'px -'+(((id-1)>>3)*32)+'px"></i><b>'+inv[id]+'</b><u>'+(i<9?i+1:'')+'</u></div>').join('');
+ info.textContent='Pickaxe: '+TIERS[tier]+' · Block: '+(sel?BYID[sel].n.replace('_',' '):'none')+' · '+(tier<6?'C: craft '+TIERS[tier+1]+' pickaxe (8 '+CHAIN[tier]+')':'Max pickaxe')}
+const msg=t=>{M.textContent=t;msgT=2.2};
+function craft(){
+ if(tier>=6){msg('Max pickaxe tier');return}
+ const o=ID(CHAIN[tier]);
+ if((inv[o]||0)<8){msg('Need 8 '+CHAIN[tier]+' for the '+TIERS[tier+1]+' pickaxe');return}
+ inv[o]-=8;tier++;msg(TIERS[tier]+' pickaxe crafted!');hud()}
+function place(x,y){
+ if(!sel||!inv[sel]||get(x,y))return;
+ if(!(get(x-1,y)||get(x+1,y)||get(x,y-1)||get(x,y+1)||world[1][y*W+x]))return;       // needs support
+ if(P.x+PW/2>x&&P.x-PW/2<x+1&&P.y+PH>y&&P.y<y+1)return;                              // never inside player
+ setBlock(x,y,sel);inv[sel]--;hud()}
+
+/* ---------- Input ---------- */
+const pause=()=>{playing=false;for(const k in keys)keys[k]=false;ms.l=ms.r=false;ov.style.display='flex'};
+ov.onclick=()=>{playing=true;ov.style.display='none';window.focus();last=performance.now()};
+addEventListener('keydown',e=>{if(!playing)return;keys[e.code]=true;
+ if(e.code.startsWith('Arrow')||e.code==='Space')e.preventDefault();
+ if(e.code.startsWith('Digit')){const i=+e.code.slice(5)-1;if(hot[i]){sel=hot[i];hud()}}
+ if(e.code==='KeyC')craft();if(e.code==='KeyP')pause()});
+addEventListener('keyup',e=>{keys[e.code]=false});
+addEventListener('blur',pause);
+document.addEventListener('visibilitychange',()=>{if(document.hidden)pause()});
+cv.addEventListener('pointermove',e=>{mX=e.clientX;mY=e.clientY});
+cv.addEventListener('pointerdown',e=>{mX=e.clientX;mY=e.clientY;if(e.button===0)ms.l=true;if(e.button===2)ms.r=true});
+addEventListener('pointerup',e=>{if(e.button===0)ms.l=false;if(e.button===2)ms.r=false});
+cv.addEventListener('contextmenu',e=>e.preventDefault());
+cv.addEventListener('wheel',e=>{e.preventDefault();if(!hot.length)return;sel=hot[(hot.indexOf(sel)+(e.deltaY>0?1:-1)+hot.length)%hot.length];hud()},{passive:false});
+addEventListener('resize',()=>{renderer.setSize(innerWidth,innerHeight);cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix()});
+const ray=new THREE.Raycaster(),pln=new THREE.Plane(new THREE.Vector3(0,0,1),-1),hit=new THREE.Vector3(),nd=new THREE.Vector2();
+function target(){if(mX<0)return null;nd.set(mX/innerWidth*2-1,-(mY/innerHeight)*2+1);ray.setFromCamera(nd,cam);
+ return ray.ray.intersectPlane(pln,hit)?[Math.floor(hit.x),Math.floor(hit.y)]:null}
+
+/* ---------- Physics: strict per-axis AABB resolution ---------- */
+function collideX(dx){
+ const y0=Math.floor(P.y+1e-4),y1=Math.floor(P.y+PH-1e-4);
+ if(dx>0){const c=Math.floor(P.x+PW/2);for(let y=y0;y<=y1;y++)if(get(c,y)){P.x=c-PW/2-1e-3;P.vx=0;break}}
+ else if(dx<0){const c=Math.floor(P.x-PW/2);for(let y=y0;y<=y1;y++)if(get(c,y)){P.x=c+1+PW/2+1e-3;P.vx=0;break}}}
+function collideY(dy){
+ const x0=Math.floor(P.x-PW/2+1e-4),x1=Math.floor(P.x+PW/2-1e-4);
+ if(dy<0){const c=Math.floor(P.y);for(let x=x0;x<=x1;x++)if(get(x,c)){P.y=c+1;P.vy=0;P.on=true;break}}
+ else if(dy>0){const c=Math.floor(P.y+PH);for(let x=x0;x<=x1;x++)if(get(x,c)){P.y=c-PH-1e-3;P.vy=0;break}}}
+function update(dt){
+ const L=keys.KeyA||keys.ArrowLeft,R=keys.KeyD||keys.ArrowRight,J=keys.KeyW||keys.ArrowUp||keys.Space;
+ const tx=((R?1:0)-(L?1:0))*6.5;if(tx)face=Math.sign(tx);
+ const n=Math.ceil(dt/.012),h=dt/n;
+ for(let i=0;i<n;i++){
+  P.vx+=(tx-P.vx)*Math.min(1,(P.on?20:9)*h);
+  if(J&&P.on){P.vy=13.5;P.on=false}
+  P.vy=Math.max(P.vy-GRAV*h,-38);
+  P.x+=P.vx*h;collideX(P.vx);
+  P.y+=P.vy*h;P.on=false;collideY(P.vy)}
+ /* mining / placing */
+ const T=target();let reach=false;
+ if(T){const tx2=T[0],ty=T[1];
+  reach=tx2>=0&&tx2<W&&ty>=1&&ty<H&&Math.hypot(tx2+.5-P.x,ty+.5-(P.y+.9))<=REACH;
+  hi.visible=true;hi.position.set(tx2+.5,ty+.5,.5);hi.material.color.set(reach?0xffffff:0xff4444);
+  if(tx2!==mineX||ty!==mineY){mineX=tx2;mineY=ty;prog=0}
+  const id=reach?get(tx2,ty):0;
+  if(ms.l&&id){const b=BYID[id];
+   if(b.t>tier){msg('Needs a '+TIERS[b.t]+' pickaxe');prog=0}
+   else{prog+=dt*(1+tier*.8)/b.h;
+    if(prog>=1){setBlock(tx2,ty,0);inv[id]=(inv[id]||0)+1;if(!sel)sel=id;prog=0;hud()}}}
+  else prog=0;
+  if(ms.r&&reach&&cd<=0){place(tx2,ty);cd=.18}
+ }else{hi.visible=false;prog=0}
+ cd-=dt;
+ crack.visible=prog>0;crack.position.copy(hi.position);crack.material.opacity=prog*.7}
+
+function frame(now){
+ requestAnimationFrame(frame);
+ const dt=Math.min(.05,Math.max(0,(now-last)/1000));last=now;
+ const k=Math.min(1,dt*8);cam.position.x+=(P.x-cam.position.x)*k;cam.position.y+=(P.y+1-cam.position.y)*k;
+ cam.lookAt(cam.position.x,cam.position.y,.5);cam.updateMatrixWorld();
+ if(playing)update(dt);
+ if(msgT>0&&(msgT-=dt)<=0)M.textContent='';
+ pl.position.set(P.x,P.y,.5);eye.position.x=.1*face;
+ bgc.lerpColors(SKY,CAVE,Math.max(0,Math.min(1,(hmap[0][Math.max(0,Math.min(W-1,Math.floor(P.x)))]-P.y-2)/18)));
+ renderer.render(scene,cam)}
+cam.position.set(P.x,P.y+1,22);hud();requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
